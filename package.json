@@ -1,0 +1,19 @@
+{
+  "name": "pet-life-care",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pet Life Care veterinary clinic web application (React + Express + Prisma + PostgreSQL)",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck",
+    "test": "npm --prefix backend test && npm --prefix frontend test",
+    "e2e": "npm --prefix frontend run e2e",
+    "db:migrate": "npm --prefix backend run prisma:migrate",
+    "db:deploy": "npm --prefix backend run prisma:deploy",
+    "db:seed": "npm --prefix backend run seed",
+    "commit:dry-run": "bash scripts/commit-each-file.sh --dry-run"
+  }
+}

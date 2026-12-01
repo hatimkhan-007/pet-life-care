@@ -1,0 +1,503 @@
+// Pet Life Care — PostgreSQL schema (Prisma).
+// NOTE: two things live in raw SQL migrations because Prisma cannot model them:
+//   1. the Appointment "no overlapping active bookings" EXCLUDE constraint (btree_gist)
+//   2. triggers that make "AuditLog" append-only
+// See prisma/migrations/20261201000100_booking_integrity_and_audit_immutability.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum AppointmentStatus {
+  PENDING
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  REJECTED
+  NO_SHOW
+}
+
+enum ChangeRequestType {
+  CANCEL
+  RESCHEDULE
+}
+
+enum PetSpecies {
+  DOG
+  CAT
+  BIRD
+  RABBIT
+  OTHER
+}
+
+enum PetGender {
+  MALE
+  FEMALE
+  UNKNOWN
+}
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum PublishStatus {
+  DRAFT
+  PUBLISHED
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum MessageStatus {
+  NEW
+  READ
+  ARCHIVED
+}
+
+enum NotificationChannel {
+  EMAIL
+  WHATSAPP
+  IN_APP
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+// ───────────────────────────── Identity & access ─────────────────────────────
+
+model User {
+  id             String    @id @default(uuid()) @db.Uuid
+  email          String    @unique
+  passwordHash   String
+  fullName       String
+  phone          String?
+  isActive       Boolean   @default(true)
+  failedLogins   Int       @default(0)
+  lockedUntil    DateTime? @db.Timestamptz(6)
+  lastLoginAt    DateTime? @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(6)
+  deletedAt      DateTime? @db.Timestamptz(6)
+
+  roles               UserRole[]
+  sessions            Session[]
+  passwordResetTokens PasswordResetToken[]
+  notes               AppointmentNote[]
+  blogPosts           BlogPost[]
+  mediaAssets         MediaAsset[]
+  auditLogs           AuditLog[]
+  moderatedReviews    Review[]             @relation("ReviewModerator")
+
+  @@index([isActive])
+}
+
+model Role {
+  id          String           @id @default(uuid()) @db.Uuid
+  name        String           @unique
+  description String?
+  createdAt   DateTime         @default(now()) @db.Timestamptz(6)
+  users       UserRole[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id          String           @id @default(uuid()) @db.Uuid
+  key         String           @unique
+  description String?
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  roleId       String     @db.Uuid
+  permissionId String     @db.Uuid
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserRole {
+  userId String @db.Uuid
+  roleId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+}
+
+/// Server-side browser session. Only the SHA-256 of the cookie token is stored.
+model Session {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  tokenHash  String    @unique
+  csrfHash   String
+  userAgent  String?
+  ip         String?
+  expiresAt  DateTime  @db.Timestamptz(6)
+  revokedAt  DateTime? @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+  lastSeenAt DateTime  @default(now()) @db.Timestamptz(6)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(6)
+  usedAt    DateTime? @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ───────────────────────────── Customers, pets, services ─────────────────────────────
+
+model Customer {
+  id        String       @id @default(uuid()) @db.Uuid
+  fullName  String
+  /// Normalised to digits-only international format (e.g. 923001234567). Unique identity of a customer.
+  phone     String       @unique
+  email     String?
+  address   String?
+  status    RecordStatus @default(ACTIVE)
+  notes     String? // internal, staff only
+  createdAt DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime     @updatedAt @db.Timestamptz(6)
+  deletedAt DateTime?    @db.Timestamptz(6)
+
+  pets         Pet[]
+  appointments Appointment[]
+
+  @@index([email])
+  @@index([createdAt])
+  @@index([fullName])
+}
+
+model Pet {
+  id                 String     @id @default(uuid()) @db.Uuid
+  customerId         String     @db.Uuid
+  name               String
+  species            PetSpecies
+  breed              String?
+  dateOfBirth        DateTime?  @db.Date
+  estimatedAgeMonths Int?
+  gender             PetGender  @default(UNKNOWN)
+  photoAssetId       String?    @db.Uuid
+  careNotes          String? // private clinical notes, vet/admin only
+  createdAt          DateTime   @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime   @updatedAt @db.Timestamptz(6)
+  deletedAt          DateTime?  @db.Timestamptz(6)
+
+  customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  photo        MediaAsset?   @relation("PetPhoto", fields: [photoAssetId], references: [id], onDelete: SetNull)
+  appointments Appointment[]
+
+  @@index([customerId])
+  @@index([species])
+}
+
+model Service {
+  id              String    @id @default(uuid()) @db.Uuid
+  name            String
+  slug            String    @unique
+  description     String
+  imageAssetId    String?   @db.Uuid
+  /// Optional bundled/illustrative image path used when no uploaded asset exists.
+  imageUrl        String?
+  price           Decimal?  @db.Decimal(10, 2)
+  durationMinutes Int       @default(30)
+  isActive        Boolean   @default(true) // false => cannot be booked
+  isPublished     Boolean   @default(true) // false => hidden from the public site
+  sortOrder       Int       @default(0)
+  createdAt       DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(6)
+  deletedAt       DateTime? @db.Timestamptz(6)
+
+  image        MediaAsset?   @relation("ServiceImage", fields: [imageAssetId], references: [id], onDelete: SetNull)
+  appointments Appointment[]
+
+  @@index([isPublished, isActive, sortOrder])
+}
+
+// ───────────────────────────── Appointments ─────────────────────────────
+
+model Appointment {
+  id            String            @id @default(uuid()) @db.Uuid
+  reference     String            @unique
+  customerId    String            @db.Uuid
+  petId         String            @db.Uuid
+  serviceId     String            @db.Uuid
+  startsAt      DateTime          @db.Timestamptz(6)
+  endsAt        DateTime          @db.Timestamptz(6)
+  status        AppointmentStatus @default(PENDING)
+  customerNotes String?
+  source        String            @default("WEBSITE")
+
+  // Customer-initiated change requests (staff must action them)
+  changeRequestType      ChangeRequestType?
+  changeRequestedAt      DateTime?          @db.Timestamptz(6)
+  changeRequestedStartAt DateTime?          @db.Timestamptz(6)
+  changeRequestNote      String?
+
+  confirmedAt DateTime? @db.Timestamptz(6)
+  completedAt DateTime? @db.Timestamptz(6)
+  cancelledAt DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(6)
+
+  customer Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  pet      Pet               @relation(fields: [petId], references: [id], onDelete: Restrict)
+  service  Service           @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  notes    AppointmentNote[]
+  review   Review?
+
+  @@index([startsAt])
+  @@index([status, startsAt])
+  @@index([customerId])
+  @@index([petId])
+  @@index([serviceId])
+}
+
+model AppointmentNote {
+  id            String      @id @default(uuid()) @db.Uuid
+  appointmentId String      @db.Uuid
+  authorId      String?     @db.Uuid
+  body          String
+  createdAt     DateTime    @default(now()) @db.Timestamptz(6)
+  appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  author        User?       @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([appointmentId])
+}
+
+// ───────────────────────────── Clinic configuration ─────────────────────────────
+
+model ClinicSettings {
+  id        String   @id @default(uuid()) @db.Uuid
+  /// Always true; the unique index guarantees exactly one settings row.
+  singleton Boolean  @unique @default(true)
+
+  clinicName String @default("Pet Life Care")
+  tagline    String @default("Compassionate veterinary care for every member of your family.")
+  email      String?
+  phone      String? // display format, as entered
+  /// Digits only, international format (e.g. 923001234567). Required for WhatsApp.
+  whatsappNumber String?
+  logoAssetId    String? @db.Uuid
+  social         Json    @default("{}") // { facebook, instagram, youtube, linkedin }
+
+  // Veterinarian profile (nothing here is invented: admin fills it in)
+  vetName               String  @default("Dr. Umair Khan")
+  vetTitle              String? // e.g. qualification — left empty until supplied
+  vetBio                String?
+  vetPhotoAssetId       String? @db.Uuid
+  vetPhotoIsIllustration Boolean @default(true)
+
+  // Homepage content
+  heroHeading  String @default("Compassionate Veterinary Care For Every Member Of Your Family.")
+  heroSubtext  String @default("Gentle, honest veterinary care for your dogs, cats and small pets — at our clinic on Raiwind Road, Lahore.")
+  aboutText    String?
+  homepage     Json   @default("{}") // free-form extra sections
+
+  // Booking rules
+  timezone              String  @default("Asia/Karachi")
+  currency              String  @default("PKR")
+  slotIntervalMinutes   Int     @default(30)
+  autoConfirm           Boolean @default(false)
+  dailyBookingLimit     Int? // null = unlimited
+  minNoticeMinutes      Int     @default(60)
+  maxAdvanceDays        Int     @default(60)
+
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model ClinicLocation {
+  id         String   @id @default(uuid()) @db.Uuid
+  singleton  Boolean  @unique @default(true)
+  label      String   @default("Pet Life Care")
+  address    String   @default("Raiwind Road, near Riphah International University, Lahore, Pakistan")
+  latitude   Decimal  @db.Decimal(9, 6)
+  longitude  Decimal  @db.Decimal(9, 6)
+  zoom       Int      @default(15)
+  markerStyle String  @default("clinic")
+  /// false until an administrator confirms the pin sits exactly on the clinic.
+  isVerified Boolean  @default(false)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model OpeningHours {
+  id         String  @id @default(uuid()) @db.Uuid
+  /// 0 = Sunday … 6 = Saturday
+  dayOfWeek  Int     @unique
+  opensAt    String  @default("14:00") // HH:mm, clinic-local
+  closesAt   String  @default("22:00")
+  isClosed   Boolean @default(false)
+  breakStart String?
+  breakEnd   String?
+}
+
+model Holiday {
+  id        String   @id @default(uuid()) @db.Uuid
+  date      DateTime @unique @db.Date
+  reason    String?
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+}
+
+// ───────────────────────────── Content ─────────────────────────────
+
+model BlogCategory {
+  id          String     @id @default(uuid()) @db.Uuid
+  name        String     @unique
+  slug        String     @unique
+  description String?
+  posts       BlogPost[]
+}
+
+model BlogPost {
+  id             String        @id @default(uuid()) @db.Uuid
+  title          String
+  slug           String        @unique
+  excerpt        String
+  content        String // Markdown
+  coverAssetId   String?       @db.Uuid
+  coverUrl       String?
+  categoryId     String?       @db.Uuid
+  authorId       String?       @db.Uuid
+  status         PublishStatus @default(DRAFT)
+  publishedAt    DateTime?     @db.Timestamptz(6)
+  seoTitle       String?
+  seoDescription String?
+  createdAt      DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(6)
+  deletedAt      DateTime?     @db.Timestamptz(6)
+
+  category BlogCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  author   User?         @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  cover    MediaAsset?   @relation("BlogCover", fields: [coverAssetId], references: [id], onDelete: SetNull)
+
+  @@index([status, publishedAt])
+  @@index([categoryId])
+}
+
+model Review {
+  id            String       @id @default(uuid()) @db.Uuid
+  authorName    String
+  authorEmail   String? // private
+  rating        Int
+  body          String
+  status        ReviewStatus @default(PENDING)
+  /// true only when linked to a COMPLETED appointment via its booking reference.
+  isVerified    Boolean      @default(false)
+  appointmentId String?      @unique @db.Uuid
+  moderatedById String?      @db.Uuid
+  moderatedAt   DateTime?    @db.Timestamptz(6)
+  isSample      Boolean      @default(false) // seeded fictional data
+  createdAt     DateTime     @default(now()) @db.Timestamptz(6)
+
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  moderator   User?        @relation("ReviewModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+}
+
+model MediaAsset {
+  id           String   @id @default(uuid()) @db.Uuid
+  filename     String   @unique // generated, safe
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  isPublic     Boolean  @default(true)
+  altText      String?
+  uploadedById String?  @db.Uuid
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  uploadedBy User?     @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  pets       Pet[]     @relation("PetPhoto")
+  services   Service[] @relation("ServiceImage")
+  posts      BlogPost[] @relation("BlogCover")
+}
+
+model Notification {
+  id            String              @id @default(uuid()) @db.Uuid
+  channel       NotificationChannel
+  type          String // e.g. APPOINTMENT_RECEIVED, APPOINTMENT_STATUS
+  recipient     String?
+  subject       String?
+  body          String
+  status        NotificationStatus  @default(PENDING)
+  error         String?
+  appointmentId String?             @db.Uuid
+  readAt        DateTime?           @db.Timestamptz(6) // for IN_APP
+  createdAt     DateTime            @default(now()) @db.Timestamptz(6)
+  sentAt        DateTime?           @db.Timestamptz(6)
+
+  @@index([channel, status])
+  @@index([createdAt])
+}
+
+/// Append-only (enforced by database triggers).
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @db.Uuid
+  actorEmail String?
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json     @default("{}")
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: NoAction)
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([actorId])
+}
+
+model ContactMessage {
+  id        String        @id @default(uuid()) @db.Uuid
+  name      String
+  email     String
+  phone     String?
+  subject   String?
+  message   String
+  status    MessageStatus @default(NEW)
+  ip        String?
+  createdAt DateTime      @default(now()) @db.Timestamptz(6)
+
+  @@index([status, createdAt])
+}
+
+model WhatsAppTemplate {
+  id        String   @id @default(uuid()) @db.Uuid
+  key       String   @unique
+  title     String
+  body      String // supports {{customerName}}, {{petName}}, {{service}}, {{date}}, {{time}}, {{reference}}, {{clinicName}}
+  isActive  Boolean  @default(true)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+}
