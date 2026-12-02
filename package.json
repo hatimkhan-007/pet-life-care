@@ -1,0 +1,22 @@
+{
+  "name": "pet-life-care",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pet Life Care veterinary clinic web application (React JSX + FastAPI + SQLAlchemy + PostgreSQL)",
+  "scripts": {
+    "install:frontend": "npm --prefix frontend install",
+    "install:backend": "cd backend && pip install -r requirements-dev.txt",
+    "dev:backend": "cd backend && uvicorn app.main:app --reload --port 4000",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "test": "cd backend && pytest && cd .. && npm --prefix frontend test",
+    "test:backend": "cd backend && pytest",
+    "test:frontend": "npm --prefix frontend test",
+    "e2e": "npm --prefix frontend run e2e",
+    "db:migrate": "cd backend && alembic upgrade head",
+    "db:seed": "cd backend && python -m app.scripts.seed",
+    "create-admin": "cd backend && python -m app.scripts.create_admin",
+    "docker:up": "docker compose up -d --build",
+    "commit:dry-run": "bash scripts/commit-each-file.sh --dry-run"
+  }
+}
