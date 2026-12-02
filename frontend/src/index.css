@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@theme {
+  --color-background: #fbf9f4;
+  --color-foreground: #243e32;
+  --color-primary: #274a3a;
+  --color-primary-deep: #1e392d;
+  --color-primary-foreground: #fbf9f4;
+  --color-sage: #dce7d9;
+  --color-sage-deep: #9eaf96;
+  --color-cream: #f5f0e6;
+  --color-muted: #f1eee6;
+  --color-muted-foreground: #5d6e63;
+  --color-border: #e8e4d9;
+  --color-ring: #6c9277;
+  --color-accent: #bc7558;          /* warm clay/gold accent, used sparingly */
+  --color-accent-foreground: #ffffff;
+  --color-destructive: #a34635;
+  --color-card: #ffffff;
+  --radius-lg: 1rem;
+  --radius-md: 0.75rem;
+  --radius-sm: 0.5rem;
+  --font-sans: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+}
+
+@layer base {
+  * { border-color: var(--color-border); }
+  html { scroll-behavior: smooth; }
+  body { background: var(--color-background); color: var(--color-foreground); font-family: var(--font-sans); font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  h1, h2, h3, h4 { color: var(--color-primary); line-height: 1.15; letter-spacing: -0.01em; }
+  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+}
+
+/* Soft drifting background shapes (decorative; disabled for reduced-motion users) */
+@keyframes plc-float { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(20px,-24px,0) scale(1.06); } }
+@keyframes plc-rise { from { transform: translateY(110%) rotate(0deg); opacity: 0; } 10% { opacity: .5; } to { transform: translateY(-20%) rotate(40deg); opacity: 0; } }
+.plc-blob { position: absolute; border-radius: 9999px; filter: blur(50px); animation: plc-float 14s ease-in-out infinite; pointer-events: none; }
+.plc-paw { position: absolute; bottom: -10%; color: var(--color-sage-deep); opacity: 0; animation: plc-rise linear infinite; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .plc-blob, .plc-paw { animation: none; } html { scroll-behavior: auto; } }
+
+.leaflet-container { font-family: inherit; border-radius: var(--radius-lg); z-index: 0; }
